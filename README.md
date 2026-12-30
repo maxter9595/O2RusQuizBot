@@ -82,6 +82,7 @@ erDiagram
 | БД | PostgreSQL (psycopg2), SQLite для локальной разработки и тестов |
 | API | DRF + SimpleJWT + django-filter + drf-spectacular (Swagger) |
 | Конфигурация | django-environ (`.env`) |
+| Утилиты | openpyxl (Excel-экспорт рейтингов), pillow (картинки вопросов) |
 | Безопасность | JWT, RBAC (ADMIN/OPERATOR/VIEWER), CORS, security headers |
 | Тесты | pytest + pytest-django + pytest-asyncio + pytest-cov |
 | Линтеры | ruff, black, mypy, bandit |
@@ -98,7 +99,7 @@ erDiagram
 # 1. Установите Poetry: https://python-poetry.org/docs/#installation
 
 # 2. Клонируйте и перейдите в проект
-git clone https://github.com/maxt9/O2RusQuizBot.git
+git clone https://github.com/maxter9595/O2RusQuizBot.git
 cd O2RusQuizBot
 
 # 3. Установите зависимости (вместо `pip install -r requirements.txt`)
@@ -150,6 +151,8 @@ O2RusQuizBot/
 │   └── __init__.py
 ├── apps/
 │   └── tgbot/              # Django-приложение (домен бота и викторины)
+│       ├── bot.py          # инициализация bot + регистрация handlers
+│       ├── constants.py    # магические числа → константы (ROLE_*, POT_DIVISOR, …)
 │       ├── models.py       # модели + индексы + constraints + сигналы
 │       ├── views.py        # DRF ViewSets
 │       ├── serializers.py
@@ -160,15 +163,18 @@ O2RusQuizBot/
 │       ├── middleware.py   # correlation id
 │       ├── health.py / health_urls.py
 │       ├── admin.py
+│       ├── handlers/       # auth, menu, points, ratings, quiz
+│       ├── services/       # auth_service, points_service, rating_service, excel_service
+│       ├── keyboards/      # menu
 │       ├── migrations/
-│       └── tests/          # pytest (models, api, tasks, security)
+│       └── tests/          # pytest (models, api, tasks, security, services, handlers, keyboards)
 ├── docker/                 # Dockerfile, docker-compose.yml, prometheus.yml, grafana/
 ├── scripts/                # entrypoint.sh, healthcheck.sh
 ├── .github/workflows/ci.yml
 ├── .env.example
 ├── .gitignore
 ├── manage.py
-├── bot.py                  # точка входа Telegram-бота (legacy-логика)
+├── bot.py                  # тонкая точка входа (django.setup + bot.polling); логика в apps/tgbot/
 ├── pyproject.toml          # Poetry + ruff/black/mypy/pytest/bandit
 ├── poetry.lock
 ├── README.md
@@ -307,7 +313,7 @@ WHERE sender_telegram_id = '111111' AND question_id = 42;
 Для операций «прочитал → изменил» (например, начисление баллов с последующим
 пересчётом рейтинга) следует оборачивать логику в `transaction.atomic()` и при
 необходимости `select_for_update()`. Сейчас пересчёт рейтинга выполняется
-синхронно в `bot.py`; при росте нагрузки эту логику стоит вынести в
+синхронно в `apps/tgbot/services/points_service.py`; при росте нагрузки эту логику стоит вынести в
 Celery-задачу с `transaction.atomic()`.
 
 ---
@@ -347,9 +353,9 @@ poetry run celery -A config worker -l info -Q default,broadcast,dlq
 ### Почему не django-aiogram
 
 Рассматривался переход на `django-aiogram` (aiogram 3, async). Решение —
-**оставить pyTelegramBotAPI + Celery**: переписывание 4215 строк обработчиков
-`bot.py` на async — рискованная работа, которая не даёт выигрыша, пока нагрузка
-невелика. Async-обработка уже покрыта Celery (ретраи, DLQ, горизонтальное
+**оставить pyTelegramBotAPI + Celery**: переписывание обработчиков бота
+(`apps/tgbot/handlers/`) на async — рискованная работа, которая не даёт выигрыша,
+пока нагрузка невелика. Async-обработка уже покрыта Celery (ретраи, DLQ, горизонтальное
 масштабирование воркеров). При необходимости перейти на aiogram позже Celery-
 задачи останутся без изменений — поменяется только слой бота.
 
@@ -403,7 +409,7 @@ poetry run pytest
 - **Безопасность** — JWT (получение/обновление/неверный пароль), RBAC
   (viewer/operator/admin, 401/403).
 
-Текущее покрытие: **91%** (требование ≥ 60%).
+Покрытие ≥ 60% (порог `--cov-fail-under` в `pyproject.toml`); на последнем прогоне — 69.55% (75 тестов).
 
 ---
 
@@ -411,13 +417,14 @@ poetry run pytest
 
 `.github/workflows/ci.yml` на каждый push/PR:
 
+0. `pipx install poetry` + `actions/setup-python` (`cache: poetry`)
 1. `poetry install --with dev`
 2. `ruff check .`
 3. `black --check .`
 4. `mypy apps config`
 5. `bandit -c pyproject.toml -r apps config -q`
 6. `pytest --cov=apps --cov-fail-under=60`
-7. `docker compose -f docker/docker-compose.yml config -q`
+7. `cp .env.example .env && docker compose -f docker/docker-compose.yml config -q`
 
 Poetry-кэш через `actions/setup-python` (`cache: poetry`), Python 3.12.
 
@@ -463,7 +470,8 @@ DRF даёт из коробки сериализацию, ViewSets, пагин�
 ### Масштабирование
 
 - **Горизонтально** — несколько Celery-воркеров (`--concurrency`), очереди
-  `default` / `broadcast` / `dlq` позволяют распределять нагрузку.
+  `default` / `broadcast` позволяют распределять нагрузку (очередь `dlq` объявлена
+  в `-Q`, но пока не используется — `dead_letter` выполняется в `default`).
 - **Rate limiting** — `broadcast_message` размазывает отправку через `countdown`.
 - **Retry + DLQ** — надёжная доставка при сбоях.
 
@@ -496,8 +504,8 @@ DRF даёт из коробки сериализацию, ViewSets, пагин�
 
 - `res/QuizDb.jpg` (схема БД) — **удалено**; схема заменена на текстовую
   Mermaid-диаграмму в этом README (см. «Архитектура»).
-- `res/bot_demo.mp4` (видеодемонстрация, ~36 МБ) — **удалено**; ссылка на
-  видеодемонстрацию уже была в README (Google Drive).
+- `res/bot_demo.mp4` (видеодемонстрация, ~36 МБ) — **удалено** (ссылка на демо
+  в Google Drive была в оригинальном README, при рерайте не перенесена).
 
 Оба файла остаются в истории git; из рабочей копии удалены, чтобы не раздувать
 репозиторий. Секреты перенесены из `quiz/settings.py` в `.env` (см.
