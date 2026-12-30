@@ -408,6 +408,10 @@ poetry run pytest
   `broadcast_message`.
 - **Безопасность** — JWT (получение/обновление/неверный пароль), RBAC
   (viewer/operator/admin, 401/403).
+- **Services** — auth_service, points_service (create/update/transfer/answer),
+  rating_service (compute_rating), excel_service.
+- **Handlers** — start/register/login/logout/main_menu, добавление баллов, викторина.
+- **Keyboards** — составы клавиатур.
 
 Покрытие ≥ 60% (порог `--cov-fail-under` в `pyproject.toml`); на последнем прогоне — 69.55% (75 тестов).
 
