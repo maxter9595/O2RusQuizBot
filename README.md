@@ -572,22 +572,6 @@ DRF даёт из коробки сериализацию, ViewSets, пагин�
 
 ---
 
-## Known limitations
-
-- **DLQ объявлена, но не используется** — `dead_letter` выполняется в очереди
-  `default`; очередь `dlq` присутствует в `-Q`, но routing в неё не настроен.
-- **Пересчёт рейтинга синхронный** — `apps/tgbot/services/points_service.py`
-  пересчитывает `Standings` в рамках запроса; при росте нагрузки — вынести в
-  Celery-задачу с `transaction.atomic()` + `select_for_update()`.
-- **`AUTH_USER_MODEL` — стандартный `auth.User`** — `CustomUser` остаётся
-  доменной моделью бота и не участвует в DRF-аутентификации.
-- **SQLite в тестах, PostgreSQL в prod** — поведение индексов/constraints может
-  отличаться; интеграционные тесты на PG не настроены.
-- **Покрытие 69.55%** — порог 60% пройден, но `handlers/` и `keyboards/` покрыты
-  частично; цель — 80%+.
-
----
-
 ## License
 
 [MIT](./LICENSE)
