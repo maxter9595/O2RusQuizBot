@@ -1,0 +1,87 @@
+[project]
+name = "o2rus-quiz-bot"
+version = "0.1.0"
+description = "Telegram bot for driver testing (O2RUS)"
+authors = [{ name = "Maxim Terletsky", email = "max.t95@bk.ru" }]
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.12,<4"
+dependencies = [
+    "django==5.0.6",
+    "celery>=5.7,<6",
+    "redis>=8.0,<9",
+    "djangorestframework==3.17.2",
+    "djangorestframework-simplejwt>=5.5,<6",
+    "django-filter==25.1",
+    "drf-spectacular>=0.30,<0.31",
+    "django-cors-headers>=4.9,<5",
+    "django-environ>=0.14,<0.15",
+    "psycopg2-binary>=2.9,<3",
+    "pytelegrambotapi>=4.19,<5",
+    "openpyxl>=3.1,<4",
+    "pillow>=10.4,<11",
+    "django-prometheus>=2.4,<2.5",
+]
+
+[tool.poetry]
+packages = [{ include = "apps" }, { include = "config" }]
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^9.2"
+pytest-django = "^4.14"
+pytest-asyncio = "^1.5"
+pytest-cov = "^7.1"
+ruff = "^0.17"
+black = "^26.12"
+mypy = "^2.5"
+bandit = "^1.9"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+# ---------------------------------------------------------------------------
+# Linters / formatters
+# ---------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+exclude = [".venv", "staticfiles", "media", "migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B"]
+ignore = ["B008", "E501"]  # B008: call in default arg; E501: line length (handled by black)
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+extend-exclude = "migrations|.venv"
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+exclude = ["migrations", ".venv"]
+# Keep mypy pragmatic for a Django project: check untyped defs but do not
+# enforce full strictness (would require annotating every queryset/serializer).
+check_untyped_defs = true
+warn_unused_ignores = false
+warn_redundant_casts = false
+
+# ---------------------------------------------------------------------------
+# pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.test"
+python_files = "test_*.py"
+addopts = "--cov=apps --cov-report=term-missing --cov-fail-under=60"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+# ---------------------------------------------------------------------------
+# bandit
+# ---------------------------------------------------------------------------
+[tool.bandit]
+exclude_dirs = ["tests"]
+# B101 (assert) is idiomatic in pytest bodies; B105 (hardcoded password string)
+# is a well-known false-positive on Django settings (e.g. JWT claim names).
+skips = ["B101", "B105"]

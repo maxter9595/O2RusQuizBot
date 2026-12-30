@@ -1,0 +1,16 @@
+# Prometheus scrape configuration for O2RusQuizBot.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Django web (DRF API + /metrics exported by django-prometheus)
+  - job_name: "django"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["web:8000"]
+
+  # Prometheus self-monitoring
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]

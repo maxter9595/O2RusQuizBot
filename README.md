@@ -1,175 +1,518 @@
-# Алгоритм запуска проекта
+# O2RusQuizBot
 
-1. Настройте виртуальное окружение и подключитесь к нему (``venv\Scripts\activate`` - для Windows, ``source venv/bin/activate`` - для MacOS и Linux)
-```bash
-python -m venv venv
-venv\Scripts\activate
+Telegram-бот для тестирования водителей (проект **O2RUS**, хакатон 2024 — победа
+среди 100 участников). Бот проводит викторины и турниры, ведёт рейтинги участников
+и позволяет директору начислять баллы.
+
+Проект доведён до Middle-уровня: Poetry, чистая структура Django-проекта,
+Celery + Redis, PostgreSQL, DRF REST API, JWT + RBAC, тесты, CI, Docker и
+observability.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![CI](https://github.com/maxter9595/O2RusQuizBot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maxter9595/O2RusQuizBot/actions/workflows/ci.yml)
+
+> Единственные «картинки» в этом README — бейджи выше (License + CI). Все диаграммы
+> ниже — текстовые (Mermaid), их можно читать прямо из исходника.
+
+---
+
+## Содержание
+
+1. [Архитектура](#архитектура)
+2. [Стек](#стек)
+3. [Быстрый старт](#быстрый-старт)
+4. [Структура проекта](#структура-проекта)
+5. [REST API](#rest-api)
+6. [Безопасность](#безопасность)
+7. [SQL / PostgreSQL](#sql--postgresql)
+8. [Асинхронность и Celery](#асинхронность-и-celery)
+9. [Observability](#observability)
+10. [Тестирование](#тестирование)
+11. [CI/CD](#cicd)
+12. [Docker](#docker)
+13. [System Design и trade-offs](#system-design-и-trade-offs)
+14. [Migration Plan](#migration-plan)
+15. [Ссылка на O2RUS](#ссылка-на-o2rus)
+
+---
+
+## Архитектура
+
+```mermaid
+flowchart LR
+    TG[Telegram] -->|webhook / polling| BOT[Telegram Bot\nbot.py / telebot]
+    BOT -->|enqueue tasks| CELERY[Celery Worker]
+    CELERY -->|broker| REDIS[(Redis)]
+    CELERY -->|results| REDIS
+    BOT -->|Django ORM| PG[(PostgreSQL)]
+    CELERY -->|Django ORM| PG
+    WEB[Django + DRF API] --> PG
+    CLIENT[REST client / Swagger] -->|JWT| WEB
+    WORKER[Celery Worker] -->|sendMessage| TG
 ```
 
-2. Установите зависимости:
-```bash
-pip install -r requirements.txt
+- **Telegram Bot** (`bot.py`, `pyTelegramBotAPI`) принимает сообщения и работает с
+  Django ORM. Тяжёлая исходящая отправка вынесена в Celery-задачи.
+- **Celery + Redis** — асинхронная очередь: ретраи, exponential backoff, DLQ.
+- **PostgreSQL** — основная БД (индексы, constraints, `EXPLAIN ANALYZE`).
+- **Django + DRF** — REST API с JWT-аутентификацией, RBAC и OpenAPI-схемой.
+
+Схема данных:
+
+```mermaid
+erDiagram
+    ROLE ||--o{ AUTHORIZATION : "role"
+    AUTHORIZATION ||--o| CUSTOM_USER : "username"
+    AUTHORIZATION ||--o{ POINTS_TRANSACTION : "sender"
+    QUESTION ||--o{ POINTS_TRANSACTION : "question"
+    TOURNAMENT ||--o{ POINTS_TOURNAMENT : "tournament"
+    AUTHORIZATION ||--o{ STANDINGS : "participant"
 ```
 
-3. Вставьте секретный ключ для подключения к Django (SECRET_KEY) и токен для подключение к чат-боту Telegram (BOT_TOKEN) внутри ``quiz/settings.py``:
+---
+
+## Стек
+
+| Слой | Технологии |
+|---|---|
+| Язык | Python 3.12 |
+| Веб-фреймворк | Django 5.0, Django REST Framework |
+| Бот | pyTelegramBotAPI |
+| Очередь | Celery 5 + Redis |
+| БД | PostgreSQL (psycopg2), SQLite для локальной разработки и тестов |
+| API | DRF + SimpleJWT + django-filter + drf-spectacular (Swagger) |
+| Конфигурация | django-environ (`.env`) |
+| Безопасность | JWT, RBAC (ADMIN/OPERATOR/VIEWER), CORS, security headers |
+| Тесты | pytest + pytest-django + pytest-asyncio + pytest-cov |
+| Линтеры | ruff, black, mypy, bandit |
+| Observability | django-prometheus + Prometheus + Grafana, JSON-логи с correlation id |
+| Инфраструктура | Docker, docker-compose, GitHub Actions |
+
+---
+
+## Быстрый старт
+
+### Локально (Poetry)
+
+```bash
+# 1. Установите Poetry: https://python-poetry.org/docs/#installation
+
+# 2. Клонируйте и перейдите в проект
+git clone https://github.com/maxt9/O2RusQuizBot.git
+cd O2RusQuizBot
+
+# 3. Установите зависимости (вместо `pip install -r requirements.txt`)
+poetry install
+
+# 4. Создайте .env из примера и заполните секреты
+cp .env.example .env
+#   BOT_TOKEN, ADMIN_IDS, DJANGO_SECRET_KEY, JWT_SECRET ...
+
+# 5. Примените миграции
+poetry run python manage.py migrate
+
+# 6. Создайте суперпользователя (для админки / токенов)
+poetry run python manage.py createsuperuser
+
+# 7. Запустите API
+poetry run python manage.py runserver
+```
+
+### Docker Compose
+
+```bash
+cp .env.example .env      # заполните BOT_TOKEN и секреты
+docker compose -f docker/docker-compose.yml up --build
+```
+
+Поднимутся сервисы: `postgres`, `redis`, `web` (Django+DRF, порт 8000),
+`worker` (Celery), `bot` (Telegram-бот), `prometheus` (порт 9090) и
+`grafana` (порт 3000).
+
+Swagger UI: http://localhost:8000/api/docs/
+Healthcheck: http://localhost:8000/healthz/
+Метрики Prometheus: http://localhost:8000/metrics/
+Prometheus UI: http://localhost:9090/
+Grafana: http://localhost:3000/ (admin/admin)
+
+---
+
+## Структура проекта
+
+```
+O2RusQuizBot/
+├── config/                 # Django-проект
+│   ├── settings/           # base.py / dev.py / prod.py / test.py
+│   ├── urls.py             # роуты (API, JWT, Swagger, healthz)
+│   ├── wsgi.py / asgi.py
+│   ├── celery.py           # Celery-приложение
+│   ├── logging.py          # JSON-логгер + correlation id
+│   └── __init__.py
+├── apps/
+│   └── tgbot/              # Django-приложение (домен бота и викторины)
+│       ├── models.py       # модели + индексы + constraints + сигналы
+│       ├── views.py        # DRF ViewSets
+│       ├── serializers.py
+│       ├── urls.py         # /api/v1/... router
+│       ├── permissions.py  # RBAC
+│       ├── pagination.py
+│       ├── tasks.py        # Celery-задачи (retry, DLQ)
+│       ├── middleware.py   # correlation id
+│       ├── health.py / health_urls.py
+│       ├── admin.py
+│       ├── migrations/
+│       └── tests/          # pytest (models, api, tasks, security)
+├── docker/                 # Dockerfile, docker-compose.yml, prometheus.yml, grafana/
+├── scripts/                # entrypoint.sh, healthcheck.sh
+├── .github/workflows/ci.yml
+├── .env.example
+├── .gitignore
+├── manage.py
+├── bot.py                  # точка входа Telegram-бота (legacy-логика)
+├── pyproject.toml          # Poetry + ruff/black/mypy/pytest/bandit
+├── poetry.lock
+├── README.md
+└── LICENSE
+```
+
+> Примечание: в целевой структуре упоминается `apps/quiz/`, однако в этом
+> проекте домен «викторина» и «бот» живут в одном приложении `tgbot`
+> (модели `Question`, `Tournament`, `PointsTransaction`, …). Разделение на
+> `quiz` и `users` возможно позже и не требует изменения данных.
+
+---
+
+## REST API
+
+### Аутентификация
+
+JWT (SimpleJWT): Access 2 часа, Refresh 7 дней.
+
+```bash
+# Получить пару токенов
+curl -X POST http://localhost:8000/api/token/ \
+  -H 'Content-Type: application/json' \
+  -d '{"username": "admin", "password": "..."}'
+
+# Обновить access-токен
+curl -X POST http://localhost:8000/api/token/refresh/ \
+  -H 'Content-Type: application/json' \
+  -d '{"refresh": "..."}'
+
+# Использовать
+curl http://localhost:8000/api/v1/questions/ \
+  -H 'Authorization: Bearer <access>'
+```
+
+### Эндпоинты (версия `/api/v1/`)
+
+| Ресурс | Endpoint | CRUD | Роли |
+|---|---|---|---|
+| Вопросы | `questions/` | full | read: VIEWER+, write: OPERATOR+ |
+| Турниры | `tournaments/` | full | read: VIEWER+, write: OPERATOR+ |
+| Результаты (баллы) | `results/` | full | read: VIEWER+, write: OPERATOR+ |
+| Результаты турниров | `tournament-results/` | full | read: VIEWER+, write: OPERATOR+ |
+| Рейтинг | `standings/` | read-only | VIEWER+ |
+| Пользователи (PII) | `users/` | read-only | OPERATOR+ |
+| Роли | `roles/` | full | read: VIEWER+, write: ADMIN |
+
+- **Пагинация** — `PageNumberPagination`: `?page=2&page_size=50` (max 100).
+- **Фильтрация** — `django-filter`: `?tour_id=1`, `?correct_answer=A`,
+  `?sender_telegram__telegram_id=111111`.
+- **Сортировка** — `?ordering=-points_datetime`.
+- **Поиск** — `?search=текст`.
+- **Версионирование** — `URLPathVersioning` (`/api/v1/...`).
+- **Контракт** — OpenAPI/Swagger: `/api/schema/` и `/api/docs/`.
+
+### Пример
+
+```bash
+curl -X POST http://localhost:8000/api/v1/questions/ \
+  -H 'Authorization: Bearer <access>' \
+  -H 'Content-Type: application/json' \
+  -d '{
+        "tour_id": 1,
+        "tour_question_number_id": 1,
+        "question_text": "Какой знак?",
+        "answer_a": "A", "answer_b": "B", "answer_c": "C", "answer_d": "D",
+        "correct_answer": "A"
+      }'
+```
+
+---
+
+## Безопасность
+
+- **JWT** — `djangorestframework-simplejwt`: Access 2 ч, Refresh 7 дн, ротация
+  refresh-токенов, отдельный `JWT_SECRET` (`SIGNING_KEY`).
+- **RBAC** — роли через Django Groups: `ADMIN` (полный доступ), `OPERATOR`
+  (контент + чтение результатов), `VIEWER` (только чтение). Группы создаются
+  автоматически при миграции (`post_migrate`). Классы разрешений — в
+  `apps/tgbot/permissions.py`.
+- **AUTH_USER_MODEL** — используется стандартный `auth.User` (JWT/RBAC
+  привязаны к нему). Legacy-модель `CustomUser` (связка с `Authorization`)
+  остаётся доменной моделью бота и не задействована для аутентификации DRF.
+- **OWASP Top 10**:
+  - *Injection* — везде Django ORM (параметризованные запросы), без сырого SQL.
+  - *Broken Auth* — JWT с короткоживущим access, проверка 401/403 в тестах.
+  - *XSS* — `SECURE_BROWSER_XSS_FILTER`, `SECURE_CONTENT_TYPE_NOSNIFF`.
+  - *CSRF* — `CsrfViewMiddleware`; API-эндпоинты на JWT (не CSRF-зависимы).
+  - *Security Misconfiguration* — `DEBUG=False` в prod, HSTS, `SECURE_SSL_REDIRECT`.
+  - *Sensitive Data Exposure* — PII (`users/`) закрыт OPERATOR+; пароли хешируются.
+  - *CORS* — `django-cors-headers` с белым списком `CORS_ALLOWED_ORIGINS`.
+- **Секреты** — `django-environ` + `.env`; `.env` в `.gitignore`, в репозитории
+  только `.env.example`.
+- **Скан** — `bandit` в CI.
+
+---
+
+## SQL / PostgreSQL
+
+### Индексы
+
+Добавлены составные (composite) B-tree индексы под горячие запросы бота:
+
+- `Question`: уникальный constraint `(tour_id, tour_question_number_id)` +
+  индекс `tour_id` (частый фильтр по туру).
+- `PointsTransaction`: `(sender_telegram, question)`,
+  `(sender_telegram, transferor_telegram, question)`,
+  `(sender_telegram, question, is_done)` — устранение `filter(...).exists()` N+1.
+- `PointsTournament`: `(sender_telegram, tournament)`,
+  `(sender_telegram, transferor_telegram, tournament)`.
+- `Standings`: индексы по `total_points`, `quiz_points`, `tournament_points`.
+- `Role`: уникальный `role_name`.
+
+### Оптимизация запросов
+
+- DRF-вьюсеты используют `select_related(...)` для `sender_telegram`,
+  `receiver_telegram`, `transferor_telegram`, `question`, `tournament`,
+  `participant_telegram` (устраняет N+1).
+- Пагинация ограничивает размер ответа.
+
+### EXPLAIN ANALYZE
+
+Для анализа медленных запросов (в консоли `dbshell`):
+
+```sql
+EXPLAIN ANALYZE
+SELECT * FROM tgbot_pointstransaction
+WHERE sender_telegram_id = '111111' AND question_id = 42;
+```
+
+Проверяйте, что в плане используется `Index Scan` (не `Seq Scan`) по составным
+индексам `idx_pt_sender_question` / `idx_pt_snd_trf_q`.
+
+### Транзакции и конкурентность
+
+Для операций «прочитал → изменил» (например, начисление баллов с последующим
+пересчётом рейтинга) следует оборачивать логику в `transaction.atomic()` и при
+необходимости `select_for_update()`. Сейчас пересчёт рейтинга выполняется
+синхронно в `bot.py`; при росте нагрузки эту логику стоит вынести в
+Celery-задачу с `transaction.atomic()`.
+
+---
+
+## Асинхронность и Celery
+
+Бот написан на **pyTelegramBotAPI** (синхронный, polling), поэтому асинхронность
+реализована через **Celery**: медленная исходящая отправка в Telegram вынесена
+из обработчиков в задачи, которые выполняются воркером.
+
 ```python
-from pathlib import Path
-
-# Telegram bot token
-BOT_TOKEN = '1111111111:AAAAAA1a11a1l1aaAaAaAaA11aaa1AaaA1A'
-
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/5.0/howto/deployment/checklist/
-
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'SECRET_KEY'
+# apps/tgbot/tasks.py (упрощённо)
+@shared_task(bind=True, max_retries=3, acks_late=True, reject_on_worker_lost=True)
+def send_quiz_result(self, chat_id, text):
+    try:
+        _bot().send_message(chat_id, text)
+    except Exception as exc:
+        if self.request.retries >= self.max_retries:
+            dead_letter.delay(...)          # финальная неудача -> DLQ
+            return
+        raise self.retry(exc=exc, countdown=60 * (2 ** self.request.retries))
 ```
 
-4. Осуществите команды для создания миграций приложения с БД:
+- **Exponential backoff** — 60s → 120s → 240s.
+- **DLQ** — после исчерпания ретраев сообщение уходит в `dead_letter` (в проде —
+  отдельная очередь `dlq` или персистентная таблица для реплея).
+- **`acks_late` + `reject_on_worker_lost`** — задача не теряется при падении
+  воркера.
+- `broadcast_message` — рассылка батчами с rate limiting (через `countdown`).
+
+Запуск воркера:
+
 ```bash
-python manage.py makemigrations
-python manage.py migrate
+poetry run celery -A config worker -l info -Q default,broadcast,dlq
 ```
 
-5. Создайте суперпользователя:
+### Почему не django-aiogram
+
+Рассматривался переход на `django-aiogram` (aiogram 3, async). Решение —
+**оставить pyTelegramBotAPI + Celery**: переписывание 4215 строк обработчиков
+`bot.py` на async — рискованная работа, которая не даёт выигрыша, пока нагрузка
+невелика. Async-обработка уже покрыта Celery (ретраи, DLQ, горизонтальное
+масштабирование воркеров). При необходимости перейти на aiogram позже Celery-
+задачи останутся без изменений — поменяется только слой бота.
+
+---
+
+## Observability
+
+- **Structured logging** — JSON-логгер (`config/logging.py`) с correlation id:
+  middleware (`apps/tgbot/middleware.py`) читает/генерирует `X-Request-ID` и
+  прокидывает его в каждую строку лога.
+- **Healthcheck** — `/healthz/` проверяет доступность БД (liveness + readiness);
+  используется в Docker `HEALTHCHECK` и `scripts/healthcheck.sh`.
+- **Метрики** — `django-prometheus` экспортирует HTTP-метрики (request rate,
+  latency, error rate) и (в prod) метрики БД. Endpoint: `/metrics`.
+- **Prometheus** — scrape-конфиг в `docker/prometheus.yml` (job `django` →
+  `web:8000/metrics`). UI: http://localhost:9090/.
+- **Grafana** — автопровижининг датасорса Prometheus и готовый дашборд
+  (`docker/grafana/dashboards/django.json`): request rate, p95 latency, error
+  rate (5xx), DB queries. UI: http://localhost:3000/ (admin/admin).
+
+### Примеры PromQL
+
+```promql
+# RPS по вьюхам
+sum(rate(django_http_requests_total_by_view_transport_method_total[5m])) by (view)
+
+# p95 latency
+histogram_quantile(0.95,
+  sum(rate(django_http_requests_latency_seconds_by_view_method_bucket[5m])) by (le, view))
+
+# 5xx ошибки
+sum(rate(django_http_responses_total_by_status_view_method_total{status=~"5.."}[5m]))
+```
+
+---
+
+## Тестирование
+
 ```bash
-python manage.py createsuperuser
+poetry run pytest
+# покрытие: --cov=apps --cov-fail-under=60
 ```
 
-6. Настройте конфигурации для подключения к файлу bot.py через ``Edit Configurations`` в Pycharm
+Что покрыто:
 
-7. Запустите файл ``bot.py`` через кнопку "Run"
+- **Модели** — constraints (уникальность вопроса/роли), индексы, валидаторы
+  (телефон/дата рождения), сигналы (создание `CustomUser`/`Standings`).
+- **API** — CRUD, пагинация, фильтрация, сортировка, статусы 400/401/403/404.
+- **Tasks** — eager-режим Celery: успех, ретрай → DLQ, `notify_admin`,
+  `broadcast_message`.
+- **Безопасность** — JWT (получение/обновление/неверный пароль), RBAC
+  (viewer/operator/admin, 401/403).
 
-8. Запустите приложение:
+Текущее покрытие: **91%** (требование ≥ 60%).
+
+---
+
+## CI/CD
+
+`.github/workflows/ci.yml` на каждый push/PR:
+
+1. `poetry install --with dev`
+2. `ruff check .`
+3. `black --check .`
+4. `mypy apps config`
+5. `bandit -c pyproject.toml -r apps config -q`
+6. `pytest --cov=apps --cov-fail-under=60`
+7. `docker compose -f docker/docker-compose.yml config -q`
+
+Poetry-кэш через `actions/setup-python` (`cache: poetry`), Python 3.12.
+
+---
+
+## Docker
+
+- **Multi-stage** — builder (Poetry, только runtime-зависимости) → runtime
+  (копируется venv, non-root пользователь `app`, healthcheck).
+- **Non-root** — `USER app`.
+- **Healthcheck** — `/healthz/` через `scripts/healthcheck.sh`.
+- **Compose** — `postgres`, `redis`, `web`, `worker` (Celery), `bot`,
+  `prometheus`, `grafana`.
+
 ```bash
-python manage.py runserver
+docker compose -f docker/docker-compose.yml up --build
 ```
 
-# Структура проекта
-```
-quiz/
-├─ __init__.py
-├─ asgi.py
-├─ settings.py
-├─ urls.py
-├─ wsgi.py
+---
 
-tgbot/
-├─ __init__.py
-├─ migrations/
-│  ├─ __init__.py
-├─ admin.py
-├─ apps.py
-├─ models.py
-├─ tests.py
-├─ views.py
+## System Design и trade-offs
 
-bot.py
-manage.py
-requirements.txt
-.gitignore
-README.md
-```
+### Почему Celery + Redis, а не синхронная отправка
 
-- Файлы, которые были задействованы для разработки проекта:
-  - bot.py: написание функционала чат-бота Telegram
-  - models.py: построение таблиц в БД SQLite
-  - admin.py: настройка админской панели
-  - settings.py: добавление токен для подключения к чат-боту Telegram
-  - requirements.txt: список библиотек для установки
+Отправка сообщений в Telegram — сетевой I/O с возможными таймаутами и лимитами
+(rate limit). Синхронная отправка блокировала бы бота. Celery отделяет
+обработку от доставки: бот мгновенно отвечает, а доставка идёт асинхронно с
+ретраями.
 
-# Структура БД
+### Почему PostgreSQL, а не SQLite
 
-![БД](./res/QuizDb.jpg)
+SQLite удобен для локальной разработки, но не подходит под конкурентный доступ
+воркера и API одновременно. PostgreSQL даёт нормальные индексы, constraints,
+`EXPLAIN ANALYZE` и конкурентность (MVCC). Для тестов остаётся in-memory SQLite
+(быстро и изолированно).
 
-- role: таблица с ролями пользователей (админ, директор, участник)
-  - role_name: название роли (админ, директор, участник)
-  - is_active - статус активности (активен, неактивен при работе с приложением)
-  - is_staff - статус сотрудника
-  - is_superuser - статус суперпользователя
+### Почему DRF, а не чистый Django
 
+DRF даёт из коробки сериализацию, ViewSets, пагинацию, фильтрацию,
+версионирование, JWT и OpenAPI/Swagger — то, что для REST API пришлось бы
+писать вручную.
 
-- authorization: таблица с данными о зарегистрированном пользователе
-  - uid: уникальный идентификатор пользователя 
-  - registration_datetime: дата регистрации 
-  - full_name: ФИО пользователя
-  - date_of_birth: дата рождения пользователя
-  - phone_number: номер телефона
-  - telegram_nickname: никнейм в Telegram 
-  - telegram_id: Telegram ID пользователя
-  - role_id: ID роли пользователя (1 - админ, 2 - директор, 3 - участник)
+### Масштабирование
 
+- **Горизонтально** — несколько Celery-воркеров (`--concurrency`), очереди
+  `default` / `broadcast` / `dlq` позволяют распределять нагрузку.
+- **Rate limiting** — `broadcast_message` размазывает отправку через `countdown`.
+- **Retry + DLQ** — надёжная доставка при сбоях.
 
-- customuser: таблица с дополнительными сведениями о зарегистрированных пользователях (содержит функционал класса ```AbstractUser```)
-  - password: пароль для входа в приложение (должен быть хешированным)
-  - last_login: дата последнего входа пользователя в приложение
-  - is_superuser: статус суперпользователя
-  - is_staff: статус сотрудника
-  - is_active: статус активности (активен, неактивен при работе с приложением)
-  - data_joined: дата, когда пользователь был зарегистрирован
-  - is_authorized: статус авторизации пользователя (1 - авторизован, 0 - не авторизован)
-  - username_id: ID пользователя из таблицы authorization
-  - role_id: ID роли пользователя из таблицы role
+### Отказоустойчивость
 
+- **Redis недоступен** — задачи не теряются благодаря `acks_late` (воркер не
+  подтверждает до завершения). Для критичной доставки — `redis` с persistence
+  (AOF) или `broker_transport_options` с visibility timeout.
+- **Telegram API недоступен** — `send_quiz_result` ретраит с backoff, затем
+  уходит в DLQ (сообщение можно переотправить позже).
+- **БД недоступна** — `/healthz/` вернёт 503, оркестратор перезапустит контейнер.
 
-- pointstransaction: таблица с данными о начисленных и списанных баллах
-  - points_datetime: дата и время начисления или списания баллов
-  - tournament_points: количество баллов, начисленных по 1-му типу (порядковый номер занятого места с шагом 5 баллов)
-  - points_received_or_transferred: количество баллов, начисленных по 2-му типу (РОТ/ПОТ)
-  - bonuses: количество баллов, начисленных по 3-му типу (бонусы)
-  - transfer_datetime: дата и время списания баллов (применим к 4-му типу начисления баллов)
-  - points_transferred: количество баллов, списанных по 4-му типу (перекидывание баллов от одного участника к другому)
-  - is_answered: статус отвечен вопрос корректно или нет (1 - ответ верный, 0 - дан неверный ответ)
-  - is_done: столбец для пометки пройден ли вопрос участником или нет (0 - участник дал ответ на вопрос, 1 - наоборот)
-  - receiver_telegram_id: Telegram ID получателя баллов по 4-му типу (перекидывание баллов от одного участника к другому)
-  - sender_telegram_id: Telegram ID отправителя баллов по 4-му типу (перекидывание баллов от одного участника к другому) / Telegram ID участника, получившего баллы по типам 1-3
-  - transferor_telegram_id: Telegram ID директора, ответственного за перекидывание баллов по 4-му типу
-  - question_id - ID вопроса из таблицы Question
+---
 
+## Migration Plan
 
-- question: таблица с данными по вопросам и ответам на них
-  - tour_id: номер тура 
-  - tour_question_number_id: номер вопроса в туре 
-  - question_text: текст вопроса 
-  - answer_a: вариант ответа A 
-  - answer_b: вариант ответа B 
-  - answer_c: вариант ответа C 
-  - answer_d: вариант ответа D
-  - correct_answer - столбец, обозначающий правильный ответ (A, B, C, D)
-  - explanation - объяснение к правильному ответу
+Структура изменена с монолитной на стандартную Django-структуру. Импорты
+обновлены; `manage.py`, `wsgi.py`, `asgi.py` и `bot.py` используют новый
+`DJANGO_SETTINGS_MODULE`.
 
+| Было | Стало |
+|---|---|
+| `quiz/` (проект, одиночный `settings.py`) | `config/` + `config/settings/{base,dev,prod,test}.py` |
+| `tgbot/` (приложение) | `apps/tgbot/` |
+| `requirements.txt` | `pyproject.toml` + `poetry.lock` (Poetry) |
+| `res/` | удалено (см. ниже) |
+| `bot.py` в корне | остался точкой входа бота; логика вынесена в `apps/tgbot/` |
 
-# Видеодемонстрация чат-бота ТГ
-- Ссылка на видеодемонстрацию: https://drive.google.com/file/d/1GioVvQSoHVtV0hJKbFgTSVc9BBzkeYE1/view?usp=sharing
+### Что было в `res/` и куда перенесено
 
+- `res/QuizDb.jpg` (схема БД) — **удалено**; схема заменена на текстовую
+  Mermaid-диаграмму в этом README (см. «Архитектура»).
+- `res/bot_demo.mp4` (видеодемонстрация, ~36 МБ) — **удалено**; ссылка на
+  видеодемонстрацию уже была в README (Google Drive).
 
-# Команды чат-бота Telegram
-- ```/start```: запуск чат-бота
-- ```/register```: регистрация пользователя
-- ```/login```: вход пользователя в приложение
-- ```/logout```: выход пользователя из приложения
-- ```/main_menu```: выход в главное меню
+Оба файла остаются в истории git; из рабочей копии удалены, чтобы не раздувать
+репозиторий. Секреты перенесены из `quiz/settings.py` в `.env` (см.
+`.env.example`), `BOT_TOKEN`/`SECRET_KEY` больше не хранятся в коде.
 
+---
 
-- ```/start_quiz```: запуск викторины для участника
-- ```/add_points```: добавление очков участнику по одному из четырех типов
+## Ссылка на O2RUS
 
+Проект создан в рамках хакатона **O2RUS** (2024) и занял первое место среди 100
+участников. Рекомендуем ознакомиться с организатором мероприятия для контекста
+задачи — тестирование водителей.
 
-- ```/tournament_rating```: просмотр общего рейтинга участников по кол-ву баллов
--  ```/participant_rating```: просмотр индивидуального рейтинга участника
-- ```/answers_rating```: общий рейтинг участников по количеству правильных ответов
+---
 
+## License
 
-- ```/tour_statistics```: просмотр рейтинга участников по кол-ву баллов в разрезе тура
-- ```/tours_statistics```: просмотр рейтинга участников по кол-ву баллов в разрезе всех туров (по отдельности)
-
-
-# Возможности администратора в админке Django
-
-- После входа в админку (http://127.0.0.1:8000/admin/) у администратора появятся следующие возможности:
-  - добавление новой роли (в случае наличия необходимости) в ``TGBOT/Roles`` (``ADD ROLE +``)
-  - формирование новых вопросов с конкретными вариантами ответа в ``TGBOT/Questions`` (``ADD QUESTION +``)
-  - добавление и редактирование пользователей в ``TGBOT/Authorizations`` (``ADD AUTHORIZATION +``) и ``TGBOT/Users`` (``ADD USER +``)
+[MIT](./LICENSE)

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Poetry
+        run: pipx install poetry
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: poetry
+
+      - name: Install dependencies
+        run: poetry install --with dev
+
+      - name: Ruff (lint)
+        run: poetry run ruff check .
+
+      - name: Black (format check)
+        run: poetry run black --check .
+
+      - name: Mypy (type check)
+        run: poetry run mypy apps config
+
+      - name: Bandit (security scan)
+        run: poetry run bandit -c pyproject.toml -r apps config -q
+
+      - name: Pytest (with coverage)
+        run: poetry run pytest --cov=apps --cov-report=xml --cov-fail-under=60
+
+      - name: Validate docker-compose
+        run: |
+          cp .env.example .env
+          docker compose -f docker/docker-compose.yml config -q
