@@ -22,17 +22,19 @@ observability.
 2. [Стек](#стек)
 3. [Быстрый старт](#быстрый-старт)
 4. [Структура проекта](#структура-проекта)
-5. [REST API](#rest-api)
-6. [Безопасность](#безопасность)
-7. [SQL / PostgreSQL](#sql--postgresql)
-8. [Асинхронность и Celery](#асинхронность-и-celery)
-9. [Observability](#observability)
-10. [Тестирование](#тестирование)
-11. [CI/CD](#cicd)
-12. [Docker](#docker)
-13. [System Design и trade-offs](#system-design-и-trade-offs)
-14. [Migration Plan](#migration-plan)
-15. [Ссылка на O2RUS](#ссылка-на-o2rus)
+5. [Слой бота](#слой-бота)
+6. [REST API](#rest-api)
+7. [Безопасность](#безопасность)
+8. [SQL / PostgreSQL](#sql--postgresql)
+9. [Асинхронность и Celery](#асинхронность-и-celery)
+10. [Observability](#observability)
+11. [Тестирование](#тестирование)
+12. [CI/CD](#cicd)
+13. [Docker](#docker)
+14. [System Design и trade-offs](#system-design-и-trade-offs)
+15. [Migration Plan](#migration-plan)
+16. [Ссылка на O2RUS](#ссылка-на-o2rus)
+17. [Known limitations](#known-limitations)
 
 ---
 
@@ -69,6 +71,29 @@ erDiagram
     AUTHORIZATION ||--o{ STANDINGS : "participant"
 ```
 
+```mermaid
+sequenceDiagram
+    participant D as Driver (Telegram)
+    participant B as Bot (handlers)
+    participant S as Services
+    participant DB as PostgreSQL
+    participant C as Celery
+
+    D->>B: /start, регистрация
+    B->>S: auth_service.register
+    S->>DB: INSERT CustomUser
+    B-->>D: меню (keyboards/menu)
+    D->>B: «Викторина»
+    B->>S: points_service.start_quiz
+    S->>DB: SELECT Question
+    B-->>D: вопрос + клавиатура
+    D->>B: ответ
+    B->>S: points_service.answer
+    S->>DB: INSERT PointsTransaction
+    B->>C: send_quiz_result.delay
+    C-->>D: результат
+```
+
 ---
 
 ## Стек
@@ -76,9 +101,9 @@ erDiagram
 | Слой | Технологии |
 |---|---|
 | Язык | Python 3.12 |
-| Веб-фреймворк | Django 5.0, Django REST Framework |
-| Бот | pyTelegramBotAPI |
-| Очередь | Celery 5 + Redis |
+| Веб-фреймворк | Django 5.0.6, DRF 3.17.2 |
+| Бот | pyTelegramBotAPI 4.38.1 |
+| Очередь | Celery 5.7.0 + Redis 7.x (клиент redis-py 8.2.1) |
 | БД | PostgreSQL (psycopg2), SQLite для локальной разработки и тестов |
 | API | DRF + SimpleJWT + django-filter + drf-spectacular (Swagger) |
 | Конфигурация | django-environ (`.env`) |
@@ -117,6 +142,9 @@ poetry run python manage.py createsuperuser
 
 # 7. Запустите API
 poetry run python manage.py runserver
+
+# 8. Запустите бота (в отдельном терминале)
+poetry run python bot.py
 ```
 
 ### Docker Compose
@@ -185,6 +213,25 @@ O2RusQuizBot/
 > проекте домен «викторина» и «бот» живут в одном приложении `tgbot`
 > (модели `Question`, `Tournament`, `PointsTransaction`, …). Разделение на
 > `quiz` и `users` возможно позже и не требует изменения данных.
+
+---
+
+## Слой бота
+
+После рефакторинга `bot.py` разделён на три слоя:
+
+- **`apps/tgbot/handlers/`** — маршрутизация `@bot.message_handler` по сценариям:
+  `auth`, `menu`, `points`, `ratings`, `quiz`. Handlers принимают сообщение,
+  валидируют ввод и вызывают сервис.
+- **`apps/tgbot/services/`** — чистая бизнес-логика без зависимости от Telegram:
+  `auth_service` (регистрация/логин), `points_service` (начисление/перевод/ответ),
+  `rating_service` (пересчёт рейтинга), `excel_service` (экспорт). Покрыты тестами
+  в `tests/test_services.py`.
+- **`apps/tgbot/keyboards/`** — составы клавиатур (`menu`), переиспользуются
+  handlers.
+- Пошаговые диалоги — через `register_next_step_handler`.
+- Тяжёлая исходящая отправка — в Celery-задачах (`apps/tgbot/tasks.py`), handlers
+  не блокируются на `send_message`.
 
 ---
 
@@ -522,6 +569,22 @@ DRF даёт из коробки сериализацию, ViewSets, пагин�
 Проект создан в рамках хакатона **O2RUS** (2024) и занял первое место среди 100
 участников. Рекомендуем ознакомиться с организатором мероприятия для контекста
 задачи — тестирование водителей.
+
+---
+
+## Known limitations
+
+- **DLQ объявлена, но не используется** — `dead_letter` выполняется в очереди
+  `default`; очередь `dlq` присутствует в `-Q`, но routing в неё не настроен.
+- **Пересчёт рейтинга синхронный** — `apps/tgbot/services/points_service.py`
+  пересчитывает `Standings` в рамках запроса; при росте нагрузки — вынести в
+  Celery-задачу с `transaction.atomic()` + `select_for_update()`.
+- **`AUTH_USER_MODEL` — стандартный `auth.User`** — `CustomUser` остаётся
+  доменной моделью бота и не участвует в DRF-аутентификации.
+- **SQLite в тестах, PostgreSQL в prod** — поведение индексов/constraints может
+  отличаться; интеграционные тесты на PG не настроены.
+- **Покрытие 69.55%** — порог 60% пройден, но `handlers/` и `keyboards/` покрыты
+  частично; цель — 80%+.
 
 ---
 
