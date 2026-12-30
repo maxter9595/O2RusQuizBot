@@ -11,9 +11,6 @@ observability.
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/maxter9595/O2RusQuizBot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maxter9595/O2RusQuizBot/actions/workflows/ci.yml)
 
-> Единственные «картинки» в этом README — бейджи выше (License + CI). Все диаграммы
-> ниже — текстовые (Mermaid), их можно читать прямо из исходника.
-
 ---
 
 ## Содержание
@@ -32,9 +29,7 @@ observability.
 12. [CI/CD](#cicd)
 13. [Docker](#docker)
 14. [System Design и trade-offs](#system-design-и-trade-offs)
-15. [Migration Plan](#migration-plan)
-16. [Ссылка на O2RUS](#ссылка-на-o2rus)
-17. [Known limitations](#known-limitations)
+15. [O2RUS](#o2rus)
 
 ---
 
@@ -130,7 +125,7 @@ cd O2RusQuizBot
 # 3. Установите зависимости (вместо `pip install -r requirements.txt`)
 poetry install
 
-# 4. Создайте .env из примера и заполните секреты
+# 4. Создайте .env из примера и заполните переменные окружения
 cp .env.example .env
 #   BOT_TOKEN, ADMIN_IDS, DJANGO_SECRET_KEY, JWT_SECRET ...
 
@@ -209,16 +204,11 @@ O2RusQuizBot/
 └── LICENSE
 ```
 
-> Примечание: в целевой структуре упоминается `apps/quiz/`, однако в этом
-> проекте домен «викторина» и «бот» живут в одном приложении `tgbot`
-> (модели `Question`, `Tournament`, `PointsTransaction`, …). Разделение на
-> `quiz` и `users` возможно позже и не требует изменения данных.
-
 ---
 
 ## Слой бота
 
-После рефакторинга `bot.py` разделён на три слоя:
+`bot.py` разделён на три слоя:
 
 - **`apps/tgbot/handlers/`** — маршрутизация `@bot.message_handler` по сценариям:
   `auth`, `menu`, `points`, `ratings`, `quiz`. Handlers принимают сообщение,
@@ -355,14 +345,6 @@ WHERE sender_telegram_id = '111111' AND question_id = 42;
 Проверяйте, что в плане используется `Index Scan` (не `Seq Scan`) по составным
 индексам `idx_pt_sender_question` / `idx_pt_snd_trf_q`.
 
-### Транзакции и конкурентность
-
-Для операций «прочитал → изменил» (например, начисление баллов с последующим
-пересчётом рейтинга) следует оборачивать логику в `transaction.atomic()` и при
-необходимости `select_for_update()`. Сейчас пересчёт рейтинга выполняется
-синхронно в `apps/tgbot/services/points_service.py`; при росте нагрузки эту логику стоит вынести в
-Celery-задачу с `transaction.atomic()`.
-
 ---
 
 ## Асинхронность и Celery
@@ -403,8 +385,7 @@ poetry run celery -A config worker -l info -Q default,broadcast,dlq
 **оставить pyTelegramBotAPI + Celery**: переписывание обработчиков бота
 (`apps/tgbot/handlers/`) на async — рискованная работа, которая не даёт выигрыша,
 пока нагрузка невелика. Async-обработка уже покрыта Celery (ретраи, DLQ, горизонтальное
-масштабирование воркеров). При необходимости перейти на aiogram позже Celery-
-задачи останутся без изменений — поменяется только слой бота.
+масштабирование воркеров).
 
 ---
 
@@ -468,14 +449,14 @@ poetry run pytest
 
 `.github/workflows/ci.yml` на каждый push/PR:
 
-0. `pipx install poetry` + `actions/setup-python` (`cache: poetry`)
-1. `poetry install --with dev`
-2. `ruff check .`
-3. `black --check .`
-4. `mypy apps config`
-5. `bandit -c pyproject.toml -r apps config -q`
-6. `pytest --cov=apps --cov-fail-under=60`
-7. `cp .env.example .env && docker compose -f docker/docker-compose.yml config -q`
+1. `pipx install poetry` + `actions/setup-python` (`cache: poetry`)
+2. `poetry install --with dev`
+3. `ruff check .`
+4. `black --check .`
+5. `mypy apps config`
+6. `bandit -c pyproject.toml -r apps config -q`
+7. `pytest --cov=apps --cov-fail-under=60`
+8. `cp .env.example .env && docker compose -f docker/docker-compose.yml config -q`
 
 Poetry-кэш через `actions/setup-python` (`cache: poetry`), Python 3.12.
 
@@ -537,38 +518,10 @@ DRF даёт из коробки сериализацию, ViewSets, пагин�
 
 ---
 
-## Migration Plan
+## O2RUS
 
-Структура изменена с монолитной на стандартную Django-структуру. Импорты
-обновлены; `manage.py`, `wsgi.py`, `asgi.py` и `bot.py` используют новый
-`DJANGO_SETTINGS_MODULE`.
-
-| Было | Стало |
-|---|---|
-| `quiz/` (проект, одиночный `settings.py`) | `config/` + `config/settings/{base,dev,prod,test}.py` |
-| `tgbot/` (приложение) | `apps/tgbot/` |
-| `requirements.txt` | `pyproject.toml` + `poetry.lock` (Poetry) |
-| `res/` | удалено (см. ниже) |
-| `bot.py` в корне | остался точкой входа бота; логика вынесена в `apps/tgbot/` |
-
-### Что было в `res/` и куда перенесено
-
-- `res/QuizDb.jpg` (схема БД) — **удалено**; схема заменена на текстовую
-  Mermaid-диаграмму в этом README (см. «Архитектура»).
-- `res/bot_demo.mp4` (видеодемонстрация, ~36 МБ) — **удалено** (ссылка на демо
-  в Google Drive была в оригинальном README, при рерайте не перенесена).
-
-Оба файла остаются в истории git; из рабочей копии удалены, чтобы не раздувать
-репозиторий. Секреты перенесены из `quiz/settings.py` в `.env` (см.
-`.env.example`), `BOT_TOKEN`/`SECRET_KEY` больше не хранятся в коде.
-
----
-
-## Ссылка на O2RUS
-
-Проект создан в рамках хакатона **O2RUS** (2024) и занял первое место среди 100
-участников. Рекомендуем ознакомиться с организатором мероприятия для контекста
-задачи — тестирование водителей.
+Проект создан в рамках хакатона транспортной компании **O2RUS** (2024) и занял первое место среди 100
+участников.
 
 ---
 
