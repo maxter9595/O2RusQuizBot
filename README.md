@@ -345,6 +345,13 @@ WHERE sender_telegram_id = '111111' AND question_id = 42;
 Проверяйте, что в плане используется `Index Scan` (не `Seq Scan`) по составным
 индексам `idx_pt_sender_question` / `idx_pt_snd_trf_q`.
 
+### Транзакции и конкурентность
+
+Начисление баллов и пересчёт `Standings` выполняются синхронно в
+`apps/tgbot/services/points_service.py` в `transaction.atomic()`.
+При росте нагрузки пересчёт стоит вынести в Celery-задачу с
+`select_for_update()`.
+
 ---
 
 ## Асинхронность и Celery
