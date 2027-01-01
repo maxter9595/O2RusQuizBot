@@ -9,7 +9,7 @@ Celery + Redis, PostgreSQL, DRF REST API, JWT + RBAC, тесты, CI, Docker и
 observability.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![CI](https://github.com/maxter9595/O2RusQuizBot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maxter9595/O2RusQuizBot/actions/workflows/ci.yml)
+[![CI](https://github.com/maxter9595/o2rus-quiz-bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maxter9595/o2rus-quiz-bot/actions/workflows/ci.yml)
 
 ---
 
@@ -119,8 +119,8 @@ sequenceDiagram
 # 1. Установите Poetry: https://python-poetry.org/docs/#installation
 
 # 2. Клонируйте и перейдите в проект
-git clone https://github.com/maxter9595/O2RusQuizBot.git
-cd O2RusQuizBot
+git clone https://github.com/maxter9595/o2rus-quiz-bot.git
+cd o2rus-quiz-bot
 
 # 3. Установите зависимости (вместо `pip install -r requirements.txt`)
 poetry install
